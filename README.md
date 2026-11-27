@@ -95,6 +95,24 @@ with URouter() as client:
 
 Execution, payment and artifact delivery have separate states. A null `settled_usd` means the charge is unknown. Read a job with `client.media.get_job("video", job_id)` and download an artifact once `result_state == "ready"`. Use the artifact's `artifact_index`. `cancel_job` requests cancellation and returns the updated job. [Recovery guide](https://urouter.net/assets/docs/errors.md) · [Job download example](examples/media_job.py)
 
+### Recover speech
+
+Use the inference key that owns the job. From a source checkout, this command makes read-only requests until the audio is ready and saves it to a new file.
+
+```sh
+python examples/recover_speech.py --job-id "$UROUTER_SPEECH_JOB_ID" --output speech.wav
+```
+
+To generate a WAV saying “Hello from uRouter,” choose a model and voice from the speech catalog. Save a unique idempotency key with the model, voice and input before submitting. The example sends one paid request. If the API returns `409 outcome_unknown` with a job ID, it prints the IDs and calls `client.media.recover_speech(job_id, timeout=120)`. Use the printed job ID to resume a timed-out download.
+
+```sh
+export UROUTER_SPEECH_IDEMPOTENCY_KEY="my-welcome-message-v1"
+python examples/recover_speech.py --model "$UROUTER_SPEECH_MODEL" \
+  --voice "$UROUTER_SPEECH_VOICE" --output welcome.wav
+```
+
+In your own application, `APIError.speech_job_id` exposes a verified job ID from the response headers. If only a request ID is available, look up that request and retain the original key and payload while its outcome is unresolved. [Speech reference](https://urouter.net/assets/docs/speech.md)
+
 ## Resources
 
 | Resource | Operations |

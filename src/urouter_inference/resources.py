@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import math
 import re
@@ -14,6 +15,7 @@ from typing_extensions import Unpack
 
 from . import resource_types as rt
 from ._http import AsyncTransport, Transport, operation_headers, segment
+from .errors import ProtocolError, URouterError
 from .types import CustomerCatalogPage
 
 
@@ -62,6 +64,65 @@ def _file(response: httpx.Response, job_id: str | None = None) -> rt.MediaFile:
         or job_id,
         location=response.headers.get("location"),
     )
+
+
+def _speech_artifact(job: rt.MediaJob, job_id: str) -> rt.Artifact | None:
+    if job.id != job_id or job.kind != "speech":
+        raise ProtocolError(
+            "Speech lookup returned a different job.", request_id=job.http_request_id
+        )
+    if job.status in {"failed", "rejected", "canceled"} or job.result_state in {
+        "failed",
+        "expired",
+    }:
+        detail = job.result_error or job.error
+        reason = f" ({detail.code})" if detail else ""
+        raise URouterError(
+            f"Speech job {job.id} ended with status={job.status}, result_state={job.result_state}{reason}.",
+            request_id=job.http_request_id,
+        )
+    if job.result_state != "ready":
+        return None
+    if len(job.results) != 1 or job.results[0].bytes <= 0:
+        raise ProtocolError(
+            "Expected one nonempty ready speech artifact.", request_id=job.http_request_id
+        )
+    return job.results[0]
+
+
+def _remaining(job_id: str, deadline: float) -> float:
+    seconds = deadline - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError(
+            f"Speech job {job_id} did not become available before the recovery deadline."
+        )
+    return seconds
+
+
+def _read_timeout(settings: httpx.Timeout, seconds: float) -> httpx.Timeout:
+    return httpx.Timeout(
+        **{
+            name: min(value, seconds) if value is not None else seconds
+            for name, value in settings.as_dict().items()
+        }
+    )
+
+
+def _check_speech_file(
+    response: httpx.Response, artifact: rt.Artifact, job_id: str
+) -> rt.MediaFile:
+    result = _file(response, job_id)
+    if (
+        result.job_id != job_id
+        or len(result.content) != artifact.bytes
+        or result.content_type.partition(";")[0].lower()
+        != artifact.content_type.partition(";")[0].lower()
+    ):
+        raise ProtocolError(
+            "Downloaded speech differs from the owned artifact description.",
+            request_id=result.request_id,
+        )
+    return result
 
 
 def verify_webhook(
@@ -146,6 +207,26 @@ class Media:
             headers=operation_headers(idempotency_key, price_quote),
         )
         return _file(response)
+
+    def recover_speech(self, job_id: str, *, timeout: float = 120.0) -> rt.MediaFile:
+        """Wait for an existing owned speech job and download its verified artifact."""
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("Speech recovery timeout must be finite and positive.")
+        deadline = time.monotonic() + timeout
+        pause = 1.0
+        path = _job_path("speech", job_id)
+        while True:
+            budget = _read_timeout(self._http.http.timeout, _remaining(job_id, deadline))
+            job = self._http.model(rt.MediaJob, "GET", path, timeout=budget)
+            artifact = _speech_artifact(job, job_id)
+            if artifact is not None:
+                budget = _read_timeout(self._http.http.timeout, _remaining(job_id, deadline))
+                response = self._http.binary(
+                    "GET", _artifact_path("speech", job_id, artifact.artifact_index), timeout=budget
+                )
+                return _check_speech_file(response, artifact, job_id)
+            time.sleep(min(pause, _remaining(job_id, deadline)))
+            pause = min(5.0, 2 * pause)
 
     def create_video(
         self,
@@ -487,6 +568,26 @@ class AsyncMedia:
             headers=operation_headers(idempotency_key, price_quote),
         )
         return _file(response)
+
+    async def recover_speech(self, job_id: str, *, timeout: float = 120.0) -> rt.MediaFile:
+        """Wait for an existing owned speech job and download its verified artifact."""
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("Speech recovery timeout must be finite and positive.")
+        deadline = time.monotonic() + timeout
+        pause = 1.0
+        path = _job_path("speech", job_id)
+        while True:
+            budget = _read_timeout(self._http.http.timeout, _remaining(job_id, deadline))
+            job = await self._http.model(rt.MediaJob, "GET", path, timeout=budget)
+            artifact = _speech_artifact(job, job_id)
+            if artifact is not None:
+                budget = _read_timeout(self._http.http.timeout, _remaining(job_id, deadline))
+                response = await self._http.binary(
+                    "GET", _artifact_path("speech", job_id, artifact.artifact_index), timeout=budget
+                )
+                return _check_speech_file(response, artifact, job_id)
+            await asyncio.sleep(min(pause, _remaining(job_id, deadline)))
+            pause = min(5.0, 2 * pause)
 
     async def create_video(
         self,

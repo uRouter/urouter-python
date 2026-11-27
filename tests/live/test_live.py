@@ -252,13 +252,21 @@ def test_create_speech(run_id: str) -> None:
                 "The selected voice and WAV format require a verified hold at or below USD 0.02."
             )
         with generation(run_id, "speech") as key:
-            speech = client.media.create_speech(
-                model=model_id,
-                input=phrase,
-                voice=voice,
-                response_format="wav",
-                idempotency_key=key,
-            )
+            try:
+                speech = client.media.create_speech(
+                    model=model_id,
+                    input=phrase,
+                    voice=voice,
+                    response_format="wav",
+                    idempotency_key=key,
+                )
+            except APIError as error:
+                job_id = error.speech_job_id
+                if job_id is None:
+                    raise
+                log_request(error.request_id)
+                print(f"recovering_speech_job={job_id}", flush=True)
+                speech = client.media.recover_speech(job_id, timeout=150.0)
         log_request(speech.request_id)
         if not (
             speech.content_type.partition(";")[0] in {"audio/wav", "audio/wave", "audio/x-wav"}

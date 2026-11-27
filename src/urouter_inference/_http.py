@@ -110,7 +110,12 @@ class _Endpoint:
             )
 
     def arguments(
-        self, path: str, body: Any = None, params: Any = None, headers: Any = None
+        self,
+        path: str,
+        body: Any = None,
+        params: Any = None,
+        headers: Any = None,
+        timeout: httpx.Timeout | None = None,
     ) -> dict[str, Any]:
         request_headers = {
             "User-Agent": "urouter-inference-python/0.1.0",
@@ -125,6 +130,7 @@ class _Endpoint:
             "json": body,
             "params": {k: v for k, v in (params or {}).items() if v is not None},
             "follow_redirects": False,
+            **({"timeout": timeout} if timeout is not None else {}),
         }
 
 
