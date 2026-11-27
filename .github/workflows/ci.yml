@@ -1,0 +1,26 @@
+name: Python SDK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-wheel:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.10", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install build pytest ruff
+      - run: ruff check .
+      - run: python -m build
+      - run: python -m pip install dist/*.whl
+      - run: python -m pytest -q --ignore=tests/live
